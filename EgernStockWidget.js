@@ -1,21 +1,25 @@
 /*
-  美股走势小组件 · Egern 原生版 (桌面 / 锁屏小组件)
+  美股走势小组件 · Egern 原生版 (桌面 / 锁屏小组件) v2 (2026-12-30)
   Egern 原生脚本: export default async function(ctx), 返回 Egern 小组件 JSON（type: 'widget'）。
   显示: QQQM、VOO、美光、博通、甲骨文、英伟达、台积电、诺基亚、可口可乐、
         微软、谷歌、苹果、特斯拉、Meta 的现价、涨跌额和涨跌幅
-  数据源: 东财 push2 批量接口, 免 key, 一次请求拿全部 14 只
-    https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=...&fields=f12,f14,f2,f3,f4
-    f2 现价, f3 涨跌幅 %, f4 涨跌额, f12 代码, f14 中文名
-  注意: 东财这个接口是延时行情 (约 15 分钟延迟), 不是逐笔实时,
+  数据源 (主): 腾讯行情 qt.gtimg.cn, 免 key, 一次请求拿全部 14 只
+    http://qt.gtimg.cn/q=usQQQM,usVOO,...
+    字段下标: [3]=现价, [30]=时间, [31]=涨跌额, [32]=涨跌幅%
+    已实测验证 (2026-12-30 01:24 北京时间): 14 只全部返回
+  数据源 (备): 东财 push2 批量接口 ulist.np/get, 字段 f2 现价、f3 涨跌幅、f4 涨跌额
+    2026-12-30 实测东财返回 502 Bad Gateway, 所以主源改成腾讯, 东财只作备用。
+    东财交易所代码: 105 纳斯达克, 106 纽交所, 107 美交所 (VOO 是美交所 ETF, 用 107)。
+  注意: 都是延时行情 (约 15 分钟延迟), 不是逐笔实时,
   盘中看大概涨跌够用, 盘后显示的是当日收盘涨跌。
-  交易所代码: 105 纳斯达克, 106 纽交所, 107 美交所 (VOO 是美交所 ETF, 用 107)。
-  写错交易所代码接口就返回空, 之前台积电/诺基亚/可口可乐/甲骨文就是这么丢的。
   尺寸: accessory(锁屏) / systemSmall / systemMedium / systemLarge，按 ctx.widgetFamily 自动切换
-  刷新: 每 15 分钟 (refreshAfter)，和东财延时一致
+  刷新: 每 15 分钟 (refreshAfter)，和延时一致
 */
 
 const TITLE = "美股走势";
-const API =
+const GTIMG_API =
+  "http://qt.gtimg.cn/q=usQQQM,usVOO,usMU,usAVGO,usORCL,usNVDA,usTSM,usNOK,usKO,usMSFT,usGOOGL,usAAPL,usTSLA,usMETA";
+const EASTMONEY_API =
   "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=" +
   "105.QQQM,107.VOO,105.MU,105.AVGO,106.ORCL,105.NVDA,106.TSM,106.NOK,106.KO,105.MSFT,105.GOOGL,105.AAPL,105.TSLA,105.META" +
   "&fields=f12,f14,f2,f3,f4";
@@ -59,36 +63,69 @@ function signed(n) {
   return (v > 0 ? "+" : "") + v.toFixed(2);
 }
 
-function buildModel(diff) {
-  const byCode = {};
-  for (const item of diff) byCode[item.f12] = item;
-  const rows = SYMBOLS.map(([code, name]) => {
-    const item = byCode[code];
-    if (!item || item.f2 == null) {
-      return { code, name, price: "—", change: "—", pct: null, arrow: "—", color: S };
+// rows: [{code, name, price, change, pct}]，price 为 null 表示该只没返回
+function buildModel(rows) {
+  const out = rows.map((r) => {
+    if (r.price == null || !isFinite(Number(r.pct))) {
+      return { code: r.code, name: r.name, price: "—", change: "—", pct: null, arrow: "—", color: S };
     }
-    const pct = Number(item.f3);
+    const pct = Number(r.pct);
     const arrow = pct > 0 ? "▲" : pct < 0 ? "▼" : "—";
     const color = pct > 0 ? GREEN : pct < 0 ? RED : S;
     return {
-      code, name,
-      price: fmt(item.f2),
-      change: signed(item.f4) + " (" + signed(pct) + "%)",
+      code: r.code, name: r.name,
+      price: fmt(r.price),
+      change: signed(r.change) + " (" + signed(pct) + "%)",
       pct, arrow, color,
     };
   });
-  const ups = rows.filter((r) => r.pct != null && r.pct > 0).length;
-  const downs = rows.filter((r) => r.pct != null && r.pct < 0).length;
-  const withPct = rows.filter((r) => r.pct != null);
+  const ups = out.filter((r) => r.pct != null && r.pct > 0).length;
+  const downs = out.filter((r) => r.pct != null && r.pct < 0).length;
+  const withPct = out.filter((r) => r.pct != null);
   const best = withPct.length ? withPct.reduce((a, b) => (b.pct > a.pct ? b : a)) : null;
   const worst = withPct.length ? withPct.reduce((a, b) => (b.pct < a.pct ? b : a)) : null;
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   return {
-    rows, ups, downs,
+    rows: out, ups, downs,
     best, worst,
     updated: pad(now.getHours()) + ":" + pad(now.getMinutes()),
   };
+}
+
+async function fetchGtimg(ctx) {
+  const resp = await ctx.http.get(GTIMG_API, { timeout: 8000 });
+  if (!resp || resp.status !== 200) throw new Error("腾讯返回 HTTP " + (resp && resp.status));
+  const txt = await resp.text();
+  const byCode = {};
+  const re = /v_us([A-Z]+)="([^"]*)"/g;
+  let m;
+  while ((m = re.exec(String(txt))) !== null) {
+    const f = m[2].split("~");
+    const price = Number(f[3]);
+    if (!isFinite(price)) continue;
+    byCode[m[1]] = { price: price, change: Number(f[31]), pct: Number(f[32]) };
+  }
+  const rows = SYMBOLS.map(([code, name]) => {
+    const item = byCode[code];
+    return item ? { code: code, name: name, price: item.price, change: item.change, pct: item.pct } : { code: code, name: name, price: null, change: null, pct: null };
+  });
+  if (rows.filter((r) => r.price != null).length < 10) throw new Error("腾讯返回的数据不完整");
+  return rows;
+}
+
+async function fetchEastMoney(ctx) {
+  const resp = await ctx.http.get(EASTMONEY_API, { timeout: 8000 });
+  if (!resp || resp.status !== 200) throw new Error("东财返回 HTTP " + (resp && resp.status));
+  const j = await resp.json();
+  const diff = j && j.data && j.data.diff;
+  if (!Array.isArray(diff) || diff.length < 10) throw new Error("东财返回的数据无法解析");
+  const byCode = {};
+  for (const item of diff) byCode[item.f12] = item;
+  return SYMBOLS.map(([code, name]) => {
+    const item = byCode[code];
+    return item && item.f2 != null ? { code: code, name: name, price: Number(item.f2), change: Number(item.f4), pct: Number(item.f3) } : { code: code, name: name, price: null, change: null, pct: null };
+  });
 }
 
 function headerRow(m, title) {
@@ -182,7 +219,7 @@ function renderLarge(m) {
       ...m.rows.map((r) => stockRow(r, 12)),
       { type: "spacer" },
       summaryRow(m),
-      { type: "text", text: "东财延时行情约 15 分钟，盘后显示当日收盘涨跌", font: { size: 11 }, textColor: S, maxLines: 1 },
+      { type: "text", text: "延时行情约 15 分钟，盘后显示当日收盘涨跌", font: { size: 11 }, textColor: S, maxLines: 1 },
     ],
   };
 }
@@ -200,12 +237,10 @@ function renderError(msg) {
 export default async function (ctx) {
   const family = (ctx && ctx.widgetFamily) || "systemMedium";
   try {
-    const resp = await ctx.http.get(API, { timeout: 8000 });
-    if (!resp || resp.status !== 200) throw new Error("东财返回 HTTP " + (resp && resp.status));
-    const j = await resp.json();
-    const diff = j && j.data && j.data.diff;
-    if (!Array.isArray(diff) || diff.length === 0) throw new Error("东财返回的数据无法解析");
-    const m = buildModel(diff);
+    let rows = null;
+    try { rows = await fetchGtimg(ctx); } catch (_) { rows = null; }
+    if (!rows) rows = await fetchEastMoney(ctx);
+    const m = buildModel(rows);
     if (family.startsWith("accessory")) return renderAccessory(m);
     if (family === "systemSmall") return renderSmall(m);
     if (family === "systemLarge") return renderLarge(m);
