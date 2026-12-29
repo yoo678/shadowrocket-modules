@@ -1,0 +1,21 @@
+#!name=Spotify Premium Unlock
+#!desc=Partial unlocking of Spotify Premium, excluding audio quality settings. — Egern 适配版
+#!category=会员解锁
+#!author=@app2smile
+
+# 原模块: app2smile/rules 的 Spotify Premium Unlock（Zoe993/MoKuai 镜像）
+# 改动(相对原版):
+# 1. script-path 从 raw.githubusercontent.com 换成 jsDelivr 镜像，
+#    Egern 拉 GitHub raw 常报 SSL 错误，jsDelivr 稳得多
+# 2. 其余原样保留：去广告、取消强制随机播放、修歌手/专辑列表展示
+# 注意: 只是部分解锁，超高音质开不了；Spotify 一更新就可能失效；
+# 先登录 Spotify 再开模块，彻底关掉重开才生效；要开 HTTPS 解密
+
+[Script]
+
+spotify-json = type=http-request, pattern=^https:\/\/spclient\.wg\.spotify\.com\/(artistview\/v1\/artist|album-entity-view\/v2\/album)\/, script-path=https://cdn.jsdelivr.net/gh/app2smile/rules@master/js/spotify-json.js, requires-body=false
+spotify-proto = type=http-response, pattern=^https:\/\/spclient\.wg\.spotify\.com\/(bootstrap\/v1\/bootstrap|user-customization-service\/v1\/customize)$, script-path=https://cdn.jsdelivr.net/gh/app2smile/rules@master/js/spotify-proto.js, requires-body=true, binary-body-mode=true, max-size=0, script-update-interval=0
+
+[MITM]
+
+hostname = %APPEND% spclient.wg.spotify.com
